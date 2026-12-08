@@ -1,0 +1,431 @@
+/* Gem Forge — original merge/idle game. All code, art and sound are generated procedurally. */
+(() => {
+  'use strict';
+
+  // ---------- Platform adapter (CrazyGames SDK v3 only on crazygames domains) ----------
+  const Platform = {
+    sdk: null, ready: false, adPlaying: false, loaded: false, sdkMute: false,
+    init() {
+      if (!/crazygames/.test(location.hostname)) return;
+      const s = document.createElement('script');
+      s.src = 'https://sdk.crazygames.com/crazygames-sdk-v3.js';
+      s.onload = async () => {
+        try {
+          await window.CrazyGames.SDK.init(); this.sdk = window.CrazyGames.SDK; this.ready = true;
+          if (this.loaded) { try { this.sdk.game.loadingStop(); } catch (e) {} }
+          try {
+            const st = this.sdk.game.settings; this.sdkMute = !!(st && st.muteAudio); Sound.apply();
+            this.sdk.game.addSettingsChangeListener((ns) => { this.sdkMute = !!(ns && ns.muteAudio); Sound.apply(); });
+          } catch (e) {}
+        } catch (e) {}
+      };
+      document.head.appendChild(s);
+    },
+    loadingStop() { this.loaded = true; try { this.ready && this.sdk.game.loadingStop(); } catch (e) {} },
+    gameplayStart() { try { this.ready && this.sdk.game.gameplayStart(); } catch (e) {} },
+    gameplayStop() { try { this.ready && this.sdk.game.gameplayStop(); } catch (e) {} },
+    happytime() { try { this.ready && this.sdk.game.happytime(); } catch (e) {} }
+  };
+  Platform.init();
+
+  const store = {
+    get(k, d) { try { const v = localStorage.getItem('gemforge_' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+    set(k, v) { try { localStorage.setItem('gemforge_' + k, JSON.stringify(v)); } catch (e) {} }
+  };
+
+  // ---------- Sound ----------
+  const Sound = {
+    ctx: null, master: null, muted: store.get('muted', false),
+    ensure() {
+      if (this.ctx) { if (this.ctx.state === 'suspended') this.ctx.resume(); return; }
+      const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+      this.ctx = new AC(); this.master = this.ctx.createGain(); this.master.connect(this.ctx.destination); this.apply();
+    },
+    apply() { if (this.master) this.master.gain.value = (this.muted || Platform.sdkMute) ? 0 : 0.45; },
+    toggle() { this.muted = !this.muted; store.set('muted', this.muted); this.apply(); },
+    tone(f, d, type = 'sine', v = 0.2, slide = 0, delay = 0) {
+      if (!this.ctx) return;
+      const t = this.ctx.currentTime + delay, o = this.ctx.createOscillator(), g = this.ctx.createGain();
+      o.type = type; o.frequency.setValueAtTime(f, t);
+      if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30, f + slide), t + d);
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(v, t + 0.008); g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+      o.connect(g); g.connect(this.master); o.start(t); o.stop(t + d + 0.03);
+    },
+    spawn() { this.tone(880, 0.08, 'triangle', 0.12); this.tone(1320, 0.06, 'sine', 0.06, 0, 0.04); },
+    merge(t) { const b = 330 * Math.pow(2, (t % 12) / 12); this.tone(b, 0.18, 'triangle', 0.2); this.tone(b * 1.5, 0.22, 'sine', 0.12, 0, 0.06); this.tone(b * 2, 0.3, 'sine', 0.08, 0, 0.12); },
+    pick() { this.tone(520, 0.04, 'sine', 0.08); },
+    buy() { this.tone(660, 0.08, 'square', 0.07); this.tone(990, 0.12, 'square', 0.06, 0, 0.07); },
+    deny() { this.tone(160, 0.12, 'sawtooth', 0.07); },
+    fanfare() { [523, 659, 784, 1046, 1318].forEach((f, i) => this.tone(f, 0.3, 'triangle', 0.16, 0, i * 0.09)); },
+    over() { [392, 523, 659, 784, 1046].forEach((f, i) => this.tone(f, 0.18, 'square', 0.06, 0, i * 0.05)); }
+  };
+
+  // ---------- Data ----------
+  const GEMS = ['Shard', 'Pebble', 'Quartz', 'Amber', 'Jade', 'Topaz', 'Amethyst', 'Sapphire', 'Emerald', 'Ruby', 'Opal', 'Diamond', 'Star Gem', 'Moon Gem', 'Sun Gem', 'Cosmic Gem'];
+  const HUES = [200, 30, 280, 38, 150, 48, 275, 220, 140, 352, 190, 200, 55, 230, 22, 300];
+  const MAXT = GEMS.length;
+  const COLS = 5, ROWS = 6;
+  const UPG = [
+    { id: 'speed', name: 'Forge Speed', desc: 'Faster forging', base: 25, mul: 2.0, max: 20 },
+    { id: 'auto', name: 'Auto Forge', desc: 'Forges by itself', base: 120, mul: 2.3, max: 18 },
+    { id: 'quality', name: 'Better Ore', desc: 'Forge higher gems', base: 3000, mul: 18, max: 6 },
+    { id: 'polish', name: 'Polish', desc: '+25% income', base: 250, mul: 2.4, max: 40 }
+  ];
+
+  let S = load();
+  function fresh() { return { grid: Array(COLS * ROWS).fill(0), coins: 0, upg: { speed: 0, auto: 0, quality: 0, polish: 0 }, maxT: 1, heat: 0, total: 0, saved: Date.now(), won: false }; }
+  function load() {
+    const s = store.get('save', null);
+    if (!s || !Array.isArray(s.grid) || s.grid.length !== COLS * ROWS) return fresh();
+    return Object.assign(fresh(), s);
+  }
+  function save() { S.saved = Date.now(); store.set('save', S); }
+
+  const gemIncome = (t) => t <= 0 ? 0 : Math.pow(2.25, t - 1);
+  function incomeRate() {
+    let r = 0; for (const t of S.grid) r += gemIncome(t);
+    return r * (1 + 0.25 * S.upg.polish) * (over > 0 ? 3 : 1);
+  }
+  const forgeCd = () => 2.0 * Math.pow(0.9, S.upg.speed);
+  const autoCd = () => S.upg.auto ? 6 * Math.pow(0.86, S.upg.auto - 1) : Infinity;
+  const spawnTier = () => 1 + S.upg.quality;
+  const cost = (u) => Math.round(u.base * Math.pow(u.mul, S.upg[u.id]));
+
+  function fmt(n) {
+    if (n < 1000) return Math.floor(n).toString();
+    const u = ['K', 'M', 'B', 'T', 'Qa', 'Qi', 'Sx', 'Sp']; let i = -1;
+    while (n >= 1000 && i < u.length - 1) { n /= 1000; i++; }
+    return (n >= 100 ? n.toFixed(0) : n >= 10 ? n.toFixed(1) : n.toFixed(2)) + u[i];
+  }
+
+  // ---------- Canvas & layout ----------
+  const cv = document.getElementById('c'), g = cv.getContext('2d');
+  let W = 0, H = 0, DPR = 1, UI = 1, cell = 60, bx = 0, by = 0, panel = { x: 0, y: 0, w: 0, h: 0, vertical: true };
+  function resize() {
+    DPR = Math.min(2, window.devicePixelRatio || 1); W = window.innerWidth; H = window.innerHeight;
+    cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR); g.setTransform(DPR, 0, 0, DPR, 0, 0);
+    UI = Math.max(0.75, Math.min(1.25, Math.min(W, H) / 640));
+    const top = 96 * UI;
+    if (W > H * 1.05) {           // landscape: board left, panel right
+      const pw = Math.min(360 * UI, W * 0.38);
+      cell = Math.min((W - pw - 60 * UI) / COLS, (H - top - 110 * UI) / ROWS);
+      bx = (W - pw - COLS * cell) / 2; by = top + (H - top - 110 * UI - ROWS * cell) / 2;
+      panel = { x: W - pw - 16 * UI, y: top, w: pw, h: H - top - 16 * UI, vertical: true };
+    } else {                      // portrait: board top, panel bottom
+      const ph = 150 * UI;
+      cell = Math.min((W - 24 * UI) / COLS, (H - top - ph - 110 * UI) / ROWS);
+      bx = (W - COLS * cell) / 2; by = top + 4 * UI;
+      panel = { x: 10 * UI, y: H - ph - 8 * UI, w: W - 20 * UI, h: ph, vertical: false };
+    }
+  }
+  window.addEventListener('resize', resize);
+
+  // ---------- Gem art (cached sprites) ----------
+  const sprites = {};
+  function gemSprite(t, size) {
+    const key = t + '_' + Math.round(size);
+    if (sprites[key]) return sprites[key];
+    const c = document.createElement('canvas'), s = Math.ceil(size * DPR * 1.3); c.width = c.height = s;
+    const x = c.getContext('2d'), r = s * 0.36, cx = s / 2, cy = s / 2, h = HUES[t - 1];
+    const sides = [3, 4, 5, 6, 8][(t - 1) % 5] + (t > 10 ? 2 : 0), rot = -Math.PI / 2 + (sides % 2 ? 0 : Math.PI / sides);
+    const pts = []; for (let i = 0; i < sides; i++) { const a = rot + i / sides * Math.PI * 2; pts.push([cx + Math.cos(a) * r, cy + Math.sin(a) * r * (t % 3 === 0 ? 0.92 : 1)]); }
+    // glow
+    const gl = x.createRadialGradient(cx, cy, r * 0.2, cx, cy, r * 1.35);
+    gl.addColorStop(0, `hsla(${h},90%,60%,${0.25 + t * 0.02})`); gl.addColorStop(1, `hsla(${h},90%,60%,0)`);
+    x.fillStyle = gl; x.beginPath(); x.arc(cx, cy, r * 1.35, 0, Math.PI * 2); x.fill();
+    // facets
+    const light = t >= 12 ? 70 : 55;
+    for (let i = 0; i < sides; i++) {
+      const a = pts[i], b = pts[(i + 1) % sides];
+      const shade = 30 + ((i * 37) % 40) + (i < sides / 2 ? 15 : 0);
+      x.fillStyle = `hsl(${h},${t === 12 ? 15 : 80}%,${Math.min(85, shade + (light - 45))}%)`;
+      x.beginPath(); x.moveTo(cx, cy); x.lineTo(a[0], a[1]); x.lineTo(b[0], b[1]); x.closePath(); x.fill();
+    }
+    // table (inner polygon)
+    x.fillStyle = `hsla(${h},70%,${light + 18}%,0.85)`; x.beginPath();
+    pts.forEach((p, i) => { const q = [cx + (p[0] - cx) * 0.45, cy + (p[1] - cy) * 0.45]; i ? x.lineTo(q[0], q[1]) : x.moveTo(q[0], q[1]); }); x.closePath(); x.fill();
+    x.strokeStyle = `hsla(${h},60%,92%,0.8)`; x.lineWidth = Math.max(1, s * 0.012);
+    x.beginPath(); pts.forEach((p, i) => i ? x.lineTo(p[0], p[1]) : x.moveTo(p[0], p[1])); x.closePath(); x.stroke();
+    // sparkle
+    x.fillStyle = 'rgba(255,255,255,0.9)'; x.beginPath(); x.ellipse(cx - r * 0.3, cy - r * 0.35, r * 0.13, r * 0.06, -0.6, 0, Math.PI * 2); x.fill();
+    if (t >= 13) { x.strokeStyle = `hsla(${h + 40},100%,80%,0.7)`; x.lineWidth = s * 0.02; x.beginPath(); x.arc(cx, cy, r * 1.12, 0, Math.PI * 2); x.stroke(); }
+    sprites[key] = c; return c;
+  }
+
+  // ---------- State ----------
+  let state = 'title', forgeT = 0, autoT = 0, over = 0, drag = null, fx = [], floats = [], toast = null, saveT = 0, time = 0, tipShown = store.get('tip', 0);
+  let anim = Array(COLS * ROWS).fill(0);   // pop scale per cell
+
+  // offline earnings
+  let offline = 0;
+  (() => {
+    const away = Math.min(8 * 3600, (Date.now() - (S.saved || Date.now())) / 1000);
+    if (away > 60) { let r = 0; for (const t of S.grid) r += gemIncome(t); offline = r * (1 + 0.25 * S.upg.polish) * away * 0.5; }
+  })();
+
+  function emptyCells() { const e = []; S.grid.forEach((t, i) => { if (!t) e.push(i); }); return e; }
+  function forge(tier) {
+    const e = emptyCells(); if (!e.length) return false;
+    const i = e[(Math.random() * e.length) | 0]; S.grid[i] = tier; anim[i] = 0.01; Sound.spawn(); return true;
+  }
+  function discover(t) {
+    if (t > S.maxT) {
+      S.maxT = t; toast = { text: 'New gem: ' + GEMS[t - 1] + '!', sub: '+' + fmt(gemIncome(t)) + '/s each', t: 0, tier: t };
+      Sound.fanfare(); Platform.happytime();
+      if (t === MAXT && !S.won) { S.won = true; toast.text = 'COSMIC GEM FORGED!'; toast.sub = 'You mastered the forge. Keep going!'; }
+    }
+  }
+  function cellAt(x, y) {
+    const c = Math.floor((x - bx) / cell), r = Math.floor((y - by) / cell);
+    if (c < 0 || r < 0 || c >= COLS || r >= ROWS) return -1; return r * COLS + c;
+  }
+  const cellCenter = (i) => [bx + (i % COLS + 0.5) * cell, by + (Math.floor(i / COLS) + 0.5) * cell];
+
+  // ---------- Input ----------
+  let buttons = [];
+  function addBtn(id, x, y, w, h, extra = {}) { buttons.push({ id, x, y, w, h, ...extra }); }
+  function hit(x, y) { for (const b of buttons) if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) return b; return null; }
+  function pos(e) { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
+
+  cv.addEventListener('pointerdown', (e) => {
+    Sound.ensure(); const [x, y] = pos(e);
+    try { cv.setPointerCapture(e.pointerId); } catch (er) {}
+    const b = hit(x, y);
+    if (b) { press(b); return; }
+    if (state !== 'play') return;
+    const i = cellAt(x, y);
+    if (i >= 0 && S.grid[i]) { drag = { from: i, t: S.grid[i], x, y, ox: x, oy: y }; S.grid[i] = 0; Sound.pick(); }
+  });
+  cv.addEventListener('pointermove', (e) => { if (!drag) return; const [x, y] = pos(e); drag.x = x; drag.y = y; });
+  cv.addEventListener('pointerup', (e) => {
+    if (!drag) return; const [x, y] = pos(e);
+    const d = drag; drag = null;
+    let to = cellAt(x, y);
+    if (to < 0) to = d.from;
+    if (Math.hypot(x - d.ox, y - d.oy) < 8) to = d.from;
+    if (to === d.from) { S.grid[d.from] = d.t; return; }
+    const t2 = S.grid[to];
+    if (!t2) { S.grid[to] = d.t; }
+    else if (t2 === d.t && d.t < MAXT) { merge(to, d.t); }
+    else { S.grid[d.from] = t2; S.grid[to] = d.t; anim[d.from] = 0.5; }
+  });
+  cv.addEventListener('pointercancel', () => { if (drag) { S.grid[drag.from] = drag.t; drag = null; } });
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'Space') { e.preventDefault(); if (state === 'play') tryForge(); else if (state === 'title') start(); }
+    if (e.code === 'KeyM') Sound.toggle();
+    if (e.code === 'KeyA' && state === 'play') autoMerge();
+  });
+
+  function merge(i, t) {
+    S.grid[i] = t + 1; anim[i] = 0.01; Sound.merge(t + 1); discover(t + 1);
+    const [cx, cy] = cellCenter(i);
+    for (let k = 0; k < 14; k++) { const a = Math.random() * Math.PI * 2, s = (60 + Math.random() * 120) * UI; fx.push({ x: cx, y: cy, vx: Math.cos(a) * s, vy: Math.sin(a) * s, t: 0, h: HUES[t] }); }
+    if (over <= 0) { S.heat = Math.min(1, S.heat + 0.035 + t * 0.006); if (S.heat >= 1) { over = 12; S.heat = 0; Sound.over(); toast = { text: 'OVERDRIVE!', sub: 'x3 income, instant forging', t: 0, tier: 0 }; } }
+  }
+  function autoMerge() {   // keyboard helper: merge the first matching pair
+    for (let a = 0; a < S.grid.length; a++) for (let b = a + 1; b < S.grid.length; b++) if (S.grid[a] && S.grid[a] === S.grid[b] && S.grid[a] < MAXT) { const t = S.grid[a]; S.grid[a] = 0; merge(b, t); return; }
+  }
+  function tryForge() {
+    if (forgeT > 0 && over <= 0) { Sound.deny(); return; }
+    if (forge(spawnTier())) forgeT = over > 0 ? 0.15 : forgeCd(); else { Sound.deny(); toast = { text: 'Board full!', sub: 'Merge gems to make room', t: 0, tier: 0 }; }
+  }
+  function press(b) {
+    if (b.id === 'mute') { Sound.toggle(); return; }
+    if (b.id === 'start') { start(); return; }
+    if (b.id === 'collect') { S.coins += offline; S.total += offline; offline = 0; Sound.buy(); return; }
+    if (state !== 'play') return;
+    if (b.id === 'forge') tryForge();
+    else if (b.id.startsWith('u_')) {
+      const u = UPG.find(q => q.id === b.id.slice(2));
+      if (S.upg[u.id] >= u.max) { Sound.deny(); return; }
+      const c = cost(u);
+      if (S.coins >= c) { S.coins -= c; S.upg[u.id]++; Sound.buy(); save(); } else Sound.deny();
+    }
+  }
+  function start() { state = 'play'; Platform.gameplayStart(); if (!S.grid.some(t => t)) { forge(1); forge(1); } }
+
+  // ---------- Update ----------
+  function update(dt) {
+    time += dt;
+    for (let i = 0; i < anim.length; i++) if (anim[i] > 0) { anim[i] += dt * 4; if (anim[i] >= 1) anim[i] = 0; }
+    for (let i = fx.length - 1; i >= 0; i--) { const p = fx[i]; p.t += dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= 0.92; p.vy *= 0.92; if (p.t > 0.6) fx.splice(i, 1); }
+    for (let i = floats.length - 1; i >= 0; i--) { floats[i].t += dt; if (floats[i].t > 1) floats.splice(i, 1); }
+    if (toast) { toast.t += dt; if (toast.t > 2.6) toast = null; }
+    if (state !== 'play') return;
+    const inc = incomeRate(); S.coins += inc * dt; S.total += inc * dt;
+    forgeT = Math.max(0, forgeT - dt);
+    if (over > 0) { over -= dt; }
+    if (S.upg.auto) { autoT += dt; const cd = over > 0 ? 0.4 : autoCd(); if (autoT >= cd) { autoT = 0; forge(spawnTier()); } }
+    S.heat = Math.max(0, S.heat - dt * 0.004);
+    saveT += dt; if (saveT > 4) { saveT = 0; save(); }
+    // coin floaters from gems (visual)
+    if (Math.random() < dt * 3) { const filled = []; S.grid.forEach((t, i) => t && filled.push(i)); if (filled.length) { const i = filled[(Math.random() * filled.length) | 0]; const [x, y] = cellCenter(i); floats.push({ x, y: y - cell * 0.2, t: 0, s: '+' + fmt(gemIncome(S.grid[i]) * (1 + 0.25 * S.upg.polish) * (over > 0 ? 3 : 1)) }); } }
+  }
+
+  // ---------- Render ----------
+  function rbox(x, y, w, h, r, fill, stroke, lw = 2) {
+    g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath();
+    if (fill) { g.fillStyle = fill; g.fill(); } if (stroke) { g.strokeStyle = stroke; g.lineWidth = lw; g.stroke(); }
+  }
+  function text(s, x, y, size, color = '#fff', weight = 800, align = 'center') {
+    g.font = `${weight} ${Math.round(size)}px system-ui,Segoe UI,Arial`; g.textAlign = align; g.textBaseline = 'middle';
+    g.fillStyle = 'rgba(0,0,0,0.35)'; g.fillText(s, x + 1, y + 2); g.fillStyle = color; g.fillText(s, x, y);
+  }
+  function coinIcon(x, y, r) {
+    g.fillStyle = '#ffcf3a'; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = '#c88a10'; g.lineWidth = Math.max(1, r * 0.18); g.beginPath(); g.arc(x, y, r * 0.62, 0, Math.PI * 2); g.stroke();
+  }
+
+  function render() {
+    // background: warm forge gradient
+    const bgG = g.createLinearGradient(0, 0, 0, H);
+    bgG.addColorStop(0, over > 0 ? '#3a1530' : '#1b1433'); bgG.addColorStop(1, over > 0 ? '#5a2410' : '#2c1a24');
+    g.fillStyle = bgG; g.fillRect(0, 0, W, H);
+    buttons = [];
+    drawBoard();
+    drawTop();
+    drawPanel();
+    for (const p of fx) { const k = p.t / 0.6; g.fillStyle = `hsla(${p.h},100%,75%,${1 - k})`; g.beginPath(); g.arc(p.x, p.y, 3 * UI * (1 - k) + 1, 0, Math.PI * 2); g.fill(); }
+    for (const f of floats) { g.globalAlpha = 1 - f.t; text(f.s, f.x, f.y - f.t * 30 * UI, 12 * UI, '#ffe27a', 800); g.globalAlpha = 1; }
+    if (drag) { const sp = gemSprite(drag.t, cell); const s = cell * 1.25; g.drawImage(sp, drag.x - s / 2, drag.y - s / 2, s, s); }
+    if (toast) drawToast();
+    if (state === 'title') drawTitle();
+    if (offline > 0 && state === 'play') drawOffline();
+    drawMute();
+  }
+
+  function drawBoard() {
+    const pad = 8 * UI;
+    rbox(bx - pad, by - pad, COLS * cell + pad * 2, ROWS * cell + pad * 2, 16 * UI, 'rgba(0,0,0,0.28)', 'rgba(255,200,140,0.18)');
+    for (let i = 0; i < COLS * ROWS; i++) {
+      const x = bx + (i % COLS) * cell, y = by + Math.floor(i / COLS) * cell;
+      rbox(x + 3, y + 3, cell - 6, cell - 6, 10 * UI, (i + Math.floor(i / COLS)) % 2 ? 'rgba(255,255,255,0.05)' : 'rgba(255,255,255,0.08)');
+      const t = S.grid[i]; if (!t) continue;
+      // highlight possible merge target while dragging
+      if (drag && drag.t === t && t < MAXT) rbox(x + 3, y + 3, cell - 6, cell - 6, 10 * UI, null, 'rgba(255,230,120,0.9)', 3);
+      let sc = 1; if (anim[i] > 0) sc = anim[i] < 0.5 ? 0.6 + anim[i] * 1.4 : 1.3 - (anim[i] - 0.5) * 0.6;
+      const bob = Math.sin(time * 2 + i) * cell * 0.02;
+      const s = cell * 1.12 * sc, sp = gemSprite(t, cell);
+      g.drawImage(sp, x + cell / 2 - s / 2, y + cell / 2 - s / 2 + bob, s, s);
+      text(String(t), x + cell - 12 * UI, y + cell - 12 * UI, 11 * UI, 'rgba(255,255,255,0.75)', 800);
+    }
+    // tutorial hint
+    if (state === 'play' && S.maxT < 3 && !drag) {
+      const pairs = []; S.grid.forEach((t, i) => { if (t === 1) pairs.push(i); });
+      if (pairs.length >= 2) {
+        const [ax, ay] = cellCenter(pairs[0]), [bx2, by2] = cellCenter(pairs[1]), k = (time % 1.6) / 1.6;
+        g.fillStyle = 'rgba(255,255,255,0.85)'; g.beginPath(); g.arc(ax + (bx2 - ax) * k, ay + (by2 - ay) * k, 9 * UI, 0, Math.PI * 2); g.fill();
+        text('Drag a gem onto the same gem to merge', W / 2, by + ROWS * cell + 26 * UI, 15 * UI, '#fff', 700);
+      } else text('Tap FORGE to make gems', W / 2, by + ROWS * cell + 26 * UI, 15 * UI, '#fff', 700);
+    }
+  }
+
+  function drawTop() {
+    coinIcon(W / 2 - 70 * UI, 34 * UI, 14 * UI);
+    text(fmt(S.coins), W / 2 - 48 * UI, 34 * UI, 30 * UI, '#ffe27a', 900, 'left');
+    text(fmt(incomeRate()) + ' / sec', W / 2, 64 * UI, 14 * UI, over > 0 ? '#ff9f5a' : 'rgba(255,255,255,0.75)', 700);
+    // heat bar
+    const hw = Math.min(260 * UI, W * 0.5), hx = (W - hw) / 2, hy = 80 * UI;
+    rbox(hx, hy, hw, 7 * UI, 4, 'rgba(0,0,0,0.35)');
+    const k = over > 0 ? over / 12 : S.heat;
+    const hg = g.createLinearGradient(hx, 0, hx + hw, 0); hg.addColorStop(0, '#ff8a3a'); hg.addColorStop(1, '#ff3a6a');
+    if (k > 0) rbox(hx, hy, Math.max(7, hw * k), 7 * UI, 4, hg);
+    text(over > 0 ? 'OVERDRIVE' : 'HEAT', hx - 8 * UI, hy + 4 * UI, 10 * UI, over > 0 ? '#ffb07a' : 'rgba(255,255,255,0.5)', 800, 'right');
+    text(GEMS[S.maxT - 1], 14 * UI, 34 * UI, 13 * UI, `hsl(${HUES[S.maxT - 1]},90%,75%)`, 800, 'left');
+    text('best gem', 14 * UI, 52 * UI, 10 * UI, 'rgba(255,255,255,0.5)', 600, 'left');
+  }
+
+  function drawPanel() {
+    if (state !== 'play') return;
+    const p = panel, gap = 8 * UI;
+    // forge button
+    let fx0, fy0, fw, fh, ux, uy, uw, uh, cols;
+    if (p.vertical) { fw = p.w; fh = 86 * UI; fx0 = p.x; fy0 = p.y; ux = p.x; uy = fy0 + fh + gap; uw = p.w; uh = Math.min(84 * UI, (p.h - fh - gap * 5) / 4); cols = 1; }
+    else { fw = p.w; fh = 58 * UI; fx0 = p.x; fy0 = by + ROWS * cell + 44 * UI; fy0 = Math.min(fy0, p.y - fh - gap); ux = p.x; uy = p.y; uw = (p.w - gap) / 2; uh = (p.h - gap) / 2; cols = 2; }
+    addBtn('forge', fx0, fy0, fw, fh);
+    const ready = forgeT <= 0 || over > 0;
+    rbox(fx0, fy0, fw, fh, 16 * UI, ready ? '#ff8a3a' : 'rgba(255,138,58,0.35)', null);
+    if (!ready) { const k = 1 - forgeT / forgeCd(); rbox(fx0, fy0, Math.max(16, fw * k), fh, 16 * UI, 'rgba(255,170,90,0.55)'); }
+    text('FORGE', fx0 + fw / 2, fy0 + fh / 2 - (p.vertical ? 8 : 0) * UI, 24 * UI, '#2a1206', 900);
+    if (p.vertical) text(GEMS[spawnTier() - 1] + (S.upg.auto ? '  •  auto ' + autoCd().toFixed(1) + 's' : ''), fx0 + fw / 2, fy0 + fh / 2 + 20 * UI, 12 * UI, '#2a1206', 700);
+    UPG.forEach((u, i) => {
+      const c = i % cols, r = Math.floor(i / cols);
+      const x = ux + c * (uw + gap), y = uy + r * (uh + gap);
+      const lv = S.upg[u.id], maxed = lv >= u.max, cst = cost(u), can = !maxed && S.coins >= cst;
+      addBtn('u_' + u.id, x, y, uw, uh);
+      rbox(x, y, uw, uh, 12 * UI, can ? 'rgba(80,200,120,0.25)' : 'rgba(255,255,255,0.07)', can ? 'rgba(120,255,160,0.6)' : 'rgba(255,255,255,0.12)');
+      const small = uh < 60 * UI;
+      text(u.name + '  Lv ' + lv, x + 12 * UI, y + uh * (small ? 0.32 : 0.28), (small ? 13 : 15) * UI, '#fff', 800, 'left');
+      if (!small) text(u.desc, x + 12 * UI, y + uh * 0.55, 11 * UI, 'rgba(255,255,255,0.6)', 600, 'left');
+      if (maxed) text('MAX', x + uw - 12 * UI, y + uh * (small ? 0.7 : 0.78), 13 * UI, '#9dffb5', 900, 'right');
+      else { coinIcon(x + 18 * UI, y + uh * (small ? 0.7 : 0.8), 6 * UI); text(fmt(cst), x + 28 * UI, y + uh * (small ? 0.7 : 0.8), 13 * UI, can ? '#ffe27a' : 'rgba(255,226,122,0.5)', 800, 'left'); }
+    });
+  }
+
+  function drawToast() {
+    const k = toast.t, a = k < 0.2 ? k / 0.2 : k > 2.2 ? Math.max(0, (2.6 - k) / 0.4) : 1;
+    g.globalAlpha = a;
+    const w = Math.min(W - 40, 360 * UI), h = 74 * UI, x = (W - w) / 2, y = by + ROWS * cell * 0.38;
+    rbox(x, y, w, h, 18 * UI, 'rgba(20,10,30,0.88)', 'rgba(255,210,120,0.6)');
+    if (toast.tier) { const sp = gemSprite(toast.tier, 60 * UI); g.drawImage(sp, x + 8 * UI, y + 4 * UI, 66 * UI, 66 * UI); }
+    text(toast.text, x + w / 2 + (toast.tier ? 26 * UI : 0), y + h * 0.38, 19 * UI, '#ffe27a', 900);
+    text(toast.sub, x + w / 2 + (toast.tier ? 26 * UI : 0), y + h * 0.7, 12 * UI, 'rgba(255,255,255,0.85)', 600);
+    g.globalAlpha = 1;
+  }
+
+  function drawTitle() {
+    g.fillStyle = 'rgba(10,5,20,0.72)'; g.fillRect(0, 0, W, H);
+    const t = performance.now() / 1000;
+    for (let i = 0; i < 5; i++) {
+      const tier = [3, 7, 10, 12, 15][i], s = 80 * UI, a = t * 0.6 + i * 1.256;
+      g.drawImage(gemSprite(tier, s), W / 2 + Math.cos(a) * 140 * UI - s / 2, H * 0.30 + 150 * UI + Math.sin(a) * 18 * UI - s / 2, s, s);
+    }
+    text('GEM', W / 2, H * 0.30, 64 * UI, '#ffcf3a', 900);
+    text('FORGE', W / 2, H * 0.30 + 58 * UI, 64 * UI, '#ffffff', 900);
+    text('Forge. Merge. Get rich.', W / 2, H * 0.30 + 104 * UI, 16 * UI, 'rgba(255,255,255,0.8)', 600);
+    const bw = 220 * UI, bh = 60 * UI, x = (W - bw) / 2, y = Math.max(H * 0.62, H * 0.30 + 210 * UI);
+    addBtn('start', x, y, bw, bh);
+    const pulse = 1 + Math.sin(t * 3) * 0.03; g.save(); g.translate(W / 2, y + bh / 2); g.scale(pulse, pulse);
+    rbox(-bw / 2, -bh / 2, bw, bh, 18 * UI, '#ff8a3a'); text(S.total > 0 ? 'CONTINUE' : 'PLAY', 0, 2, 24 * UI, '#2a1206', 900); g.restore();
+  }
+
+  function drawOffline() {
+    g.fillStyle = 'rgba(10,5,20,0.7)'; g.fillRect(0, 0, W, H);
+    const w = Math.min(W - 40, 340 * UI), h = 190 * UI, x = (W - w) / 2, y = (H - h) / 2;
+    rbox(x, y, w, h, 20 * UI, '#2a1a3a', 'rgba(255,210,120,0.6)');
+    text('Welcome back!', W / 2, y + 36 * UI, 22 * UI, '#fff', 900);
+    text('Your gems earned while you were away:', W / 2, y + 68 * UI, 13 * UI, 'rgba(255,255,255,0.75)', 600);
+    coinIcon(W / 2 - 60 * UI, y + 102 * UI, 12 * UI); text(fmt(offline), W / 2 - 40 * UI, y + 102 * UI, 26 * UI, '#ffe27a', 900, 'left');
+    const bw = 160 * UI, bh = 46 * UI; addBtn('collect', (W - bw) / 2, y + h - bh - 16 * UI, bw, bh);
+    rbox((W - bw) / 2, y + h - bh - 16 * UI, bw, bh, 14 * UI, '#ff8a3a'); text('COLLECT', W / 2, y + h - bh / 2 - 15 * UI, 18 * UI, '#2a1206', 900);
+  }
+
+  function drawMute() {
+    const s = 38 * UI, x = W - s - 10 * UI, y = 10 * UI;
+    addBtn('mute', x, y, s, s);
+    rbox(x, y, s, s, 12 * UI, 'rgba(255,255,255,0.1)', 'rgba(255,255,255,0.15)');
+    const cx = x + s / 2 - 4 * UI, cy = y + s / 2;
+    g.fillStyle = '#fff'; g.beginPath(); g.moveTo(cx - 8 * UI, cy - 4 * UI); g.lineTo(cx - 3 * UI, cy - 4 * UI); g.lineTo(cx + 3 * UI, cy - 9 * UI); g.lineTo(cx + 3 * UI, cy + 9 * UI); g.lineTo(cx - 3 * UI, cy + 4 * UI); g.lineTo(cx - 8 * UI, cy + 4 * UI); g.closePath(); g.fill();
+    if (Sound.muted) { g.strokeStyle = '#ff5470'; g.lineWidth = 3; g.beginPath(); g.moveTo(cx + 6 * UI, cy - 6 * UI); g.lineTo(cx + 14 * UI, cy + 6 * UI); g.stroke(); }
+    else { g.strokeStyle = '#fff'; g.lineWidth = 2; g.beginPath(); g.arc(cx + 4 * UI, cy, 7 * UI, -0.8, 0.8); g.stroke(); }
+  }
+
+  // ---------- Loop ----------
+  let last = performance.now(), hidden = false;
+  document.addEventListener('visibilitychange', () => { hidden = document.hidden; last = performance.now(); if (hidden) save(); });
+  window.addEventListener('pagehide', save);
+  function frame(now) {
+    const dt = Math.min(0.1, (now - last) / 1000); last = now;
+    if (!hidden && !Platform.adPlaying) update(dt);
+    render();
+    requestAnimationFrame(frame);
+  }
+  resize();
+  Platform.loadingStop();
+  requestAnimationFrame(frame);
+
+  window.__gem = {
+    get state() { return state; }, get S() { return S; }, start, tryForge, autoMerge, income: incomeRate,
+    buy: (id) => press({ id: 'u_' + id }), reset: () => { S = fresh(); save(); }
+  };
+})();
