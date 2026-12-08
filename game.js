@@ -1,4 +1,4 @@
-/* Gem Forge — original merge/idle game. All code, art and sound are generated procedurally. */
+/* Glimmerforge — original merge/idle game. All code, art and sound are generated procedurally. */
 (() => {
   'use strict';
 
@@ -380,7 +380,7 @@
       const tier = [3, 7, 10, 12, 15][i], s = 80 * UI, a = t * 0.6 + i * 1.256;
       g.drawImage(gemSprite(tier, s), W / 2 + Math.cos(a) * 140 * UI - s / 2, H * 0.30 + 150 * UI + Math.sin(a) * 18 * UI - s / 2, s, s);
     }
-    text('GEM', W / 2, H * 0.30, 64 * UI, '#ffcf3a', 900);
+    text('GLIMMER', W / 2, H * 0.30, 56 * UI, '#ffcf3a', 900);
     text('FORGE', W / 2, H * 0.30 + 58 * UI, 64 * UI, '#ffffff', 900);
     text('Forge. Merge. Get rich.', W / 2, H * 0.30 + 104 * UI, 16 * UI, 'rgba(255,255,255,0.8)', 600);
     const bw = 220 * UI, bh = 60 * UI, x = (W - bw) / 2, y = Math.max(H * 0.62, H * 0.30 + 210 * UI);
