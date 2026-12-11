@@ -231,6 +231,7 @@
   }
   function press(b) {
     if (b.id === 'mute') { Sound.toggle(); return; }
+    if (b.id === 'gfx') { const Lq = ['auto', 'low', 'med', 'high']; window.Forge3D.setQ(Lq[(Lq.indexOf(window.Forge3D.gfx) + 1) % 4]); return; }
     if (b.id === 'start') { start(); return; }
     if (b.id === 'collect') { S.coins += offline; S.total += offline; offline = 0; Sound.buy(); return; }
     if (state !== 'play') return;
@@ -276,18 +277,23 @@
     g.strokeStyle = '#c88a10'; g.lineWidth = Math.max(1, r * 0.18); g.beginPath(); g.arc(x, y, r * 0.62, 0, Math.PI * 2); g.stroke();
   }
 
+  let F3 = null, A3 = false;
+  function ensure3D() { if (F3 === null) { F3 = false; try { const c3 = document.getElementById('g3'); F3 = !!(c3 && window.Forge3D && !/[?&]flat/.test(location.search) && window.Forge3D.init(c3)); if (!F3 && c3) c3.style.display = 'none'; } catch (e) { F3 = false; } } return F3; }
   function render() {
+    A3 = false;
+    if (ensure3D()) { try { A3 = !!window.Forge3D.frame({ w: W, h: H, dpr: DPR, bx, by, cell, COLS, ROWS, grid: S.grid, anim, drag, time, over, HUES, playing: state === 'play' }); } catch (e) { console.error(e); F3 = false; const c3 = document.getElementById('g3'); if (c3) c3.style.display = 'none'; } }
+    if (A3) { g.clearRect(0, 0, W, H); if (over > 0) { g.fillStyle = 'rgba(255,90,30,0.08)'; g.fillRect(0, 0, W, H); } } else {
     // background: warm forge gradient
     const bgG = g.createLinearGradient(0, 0, 0, H);
     bgG.addColorStop(0, over > 0 ? '#3a1530' : '#1b1433'); bgG.addColorStop(1, over > 0 ? '#5a2410' : '#2c1a24');
-    g.fillStyle = bgG; g.fillRect(0, 0, W, H);
+    g.fillStyle = bgG; g.fillRect(0, 0, W, H); }
     buttons = [];
     drawBoard();
     drawTop();
     drawPanel();
     for (const p of fx) { const k = p.t / 0.6; g.fillStyle = `hsla(${p.h},100%,75%,${1 - k})`; g.beginPath(); g.arc(p.x, p.y, 3 * UI * (1 - k) + 1, 0, Math.PI * 2); g.fill(); }
     for (const f of floats) { g.globalAlpha = 1 - f.t; text(f.s, f.x, f.y - f.t * 30 * UI, 12 * UI, '#ffe27a', 800); g.globalAlpha = 1; }
-    if (drag) { const sp = gemSprite(drag.t, cell); const s = cell * 1.25; g.drawImage(sp, drag.x - s / 2, drag.y - s / 2, s, s); }
+    if (drag && !A3) { const sp = gemSprite(drag.t, cell); const s = cell * 1.25; g.drawImage(sp, drag.x - s / 2, drag.y - s / 2, s, s); }
     if (toast) drawToast();
     if (state === 'title') drawTitle();
     if (offline > 0 && state === 'play') drawOffline();
@@ -296,17 +302,17 @@
 
   function drawBoard() {
     const pad = 8 * UI;
-    rbox(bx - pad, by - pad, COLS * cell + pad * 2, ROWS * cell + pad * 2, 16 * UI, 'rgba(0,0,0,0.28)', 'rgba(255,200,140,0.18)');
+    if (!A3) rbox(bx - pad, by - pad, COLS * cell + pad * 2, ROWS * cell + pad * 2, 16 * UI, 'rgba(0,0,0,0.28)', 'rgba(255,200,140,0.18)');
     for (let i = 0; i < COLS * ROWS; i++) {
       const x = bx + (i % COLS) * cell, y = by + Math.floor(i / COLS) * cell;
-      rbox(x + 3, y + 3, cell - 6, cell - 6, 10 * UI, (i + Math.floor(i / COLS)) % 2 ? 'rgba(255,255,255,0.05)' : 'rgba(255,255,255,0.08)');
+      if (!A3) rbox(x + 3, y + 3, cell - 6, cell - 6, 10 * UI, (i + Math.floor(i / COLS)) % 2 ? 'rgba(255,255,255,0.05)' : 'rgba(255,255,255,0.08)');
       const t = S.grid[i]; if (!t) continue;
       // highlight possible merge target while dragging
       if (drag && drag.t === t && t < MAXT) rbox(x + 3, y + 3, cell - 6, cell - 6, 10 * UI, null, 'rgba(255,230,120,0.9)', 3);
       let sc = 1; if (anim[i] > 0) sc = anim[i] < 0.5 ? 0.6 + anim[i] * 1.4 : 1.3 - (anim[i] - 0.5) * 0.6;
       const bob = Math.sin(time * 2 + i) * cell * 0.02;
       const s = cell * 1.12 * sc, sp = gemSprite(t, cell);
-      g.drawImage(sp, x + cell / 2 - s / 2, y + cell / 2 - s / 2 + bob, s, s);
+      if (!A3) g.drawImage(sp, x + cell / 2 - s / 2, y + cell / 2 - s / 2 + bob, s, s);
       text(String(t), x + cell - 12 * UI, y + cell - 12 * UI, 11 * UI, 'rgba(255,255,255,0.75)', 800);
     }
     // tutorial hint
@@ -402,6 +408,7 @@
 
   function drawMute() {
     const s = 38 * UI, x = W - s - 10 * UI, y = 10 * UI;
+    if (F3 && window.Forge3D) { const gl = { auto: 'AUTO', low: 'LOW', med: 'MID', high: 'HIGH' }[window.Forge3D.gfx] || 'AUTO', gw = 62 * UI, gx = x - gw - 8 * UI; addBtn('gfx', gx, y, gw, s); rbox(gx, y, gw, s, 12 * UI, 'rgba(255,255,255,0.1)', 'rgba(255,255,255,0.15)'); text('GFX', gx + gw / 2, y + s * 0.32, 9 * UI, 'rgba(255,255,255,0.7)', 700); text(gl, gx + gw / 2, y + s * 0.66, 12 * UI, '#fff', 800); }
     addBtn('mute', x, y, s, s);
     rbox(x, y, s, s, 12 * UI, 'rgba(255,255,255,0.1)', 'rgba(255,255,255,0.15)');
     const cx = x + s / 2 - 4 * UI, cy = y + s / 2;
