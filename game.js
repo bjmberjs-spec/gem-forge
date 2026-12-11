@@ -41,7 +41,8 @@
       const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
       this.ctx = new AC(); this.master = this.ctx.createGain(); this.master.connect(this.ctx.destination); this.apply();
     },
-    apply() { if (this.master) this.master.gain.value = (this.muted || Platform.sdkMute) ? 0 : 0.45; },
+    adMute: false,
+    apply() { if (this.master) this.master.gain.value = (this.muted || Platform.sdkMute || this.adMute) ? 0 : 0.45; },
     toggle() { this.muted = !this.muted; store.set('muted', this.muted); this.apply(); },
     tone(f, d, type = 'sine', v = 0.2, slide = 0, delay = 0) {
       if (!this.ctx) return;
@@ -59,6 +60,21 @@
     fanfare() { [523, 659, 784, 1046, 1318].forEach((f, i) => this.tone(f, 0.3, 'triangle', 0.16, 0, i * 0.09)); },
     over() { [392, 523, 659, 784, 1046].forEach((f, i) => this.tone(f, 0.18, 'square', 0.06, 0, i * 0.05)); }
   };
+
+  // ---------- Ads: every reward point in one config (shared module games/_shared/ads.js) ----------
+  const Ads = window.Ads || { rewarded: () => Promise.resolve(false), interstitial: () => Promise.resolve(), canShow: () => false, cooldownLeft: () => 0, configure() {}, busy: false };
+  Ads.configure({
+    noAdsFirstSec: 120, interstitialGapSec: 200,
+    placements: {
+      offline_x2:    { on: true, dailyLimit: 6 },                     // welcome back: double the offline earnings
+      overdrive_now: { on: true, cooldownSec: 300, dailyLimit: 12 },  // start OVERDRIVE right away (x3 income, instant forging)
+      free_gem:      { on: true, cooldownSec: 240, dailyLimit: 15 },  // a free gem one tier above your forge
+      daily_x2:      { on: true, dailyLimit: 1 }                      // double the daily gift
+    }
+  });
+  Ads.onPause = () => { Platform.adPlaying = true; Sound.adMute = true; Sound.apply(); };
+  Ads.onResume = () => { Platform.adPlaying = false; Sound.adMute = false; Sound.apply(); };
+  Ads.onMessage = (m) => { toast = { text: m, sub: '', t: 0, tier: 0 }; };
 
   // ---------- Data ----------
   const GEMS = ['Shard', 'Pebble', 'Quartz', 'Amber', 'Jade', 'Topaz', 'Amethyst', 'Sapphire', 'Emerald', 'Ruby', 'Opal', 'Diamond', 'Star Gem', 'Moon Gem', 'Sun Gem', 'Cosmic Gem'];
@@ -184,7 +200,7 @@
   // ---------- Input ----------
   let buttons = [];
   function addBtn(id, x, y, w, h, extra = {}) { buttons.push({ id, x, y, w, h, ...extra }); }
-  function hit(x, y) { for (const b of buttons) if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) return b; return null; }
+  function hit(x, y) { for (let i = buttons.length - 1; i >= 0; i--) { const b = buttons[i]; if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) return b; } return null; }
   function pos(e) { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
 
   cv.addEventListener('pointerdown', (e) => {
@@ -192,7 +208,7 @@
     try { cv.setPointerCapture(e.pointerId); } catch (er) {}
     const b = hit(x, y);
     if (b) { press(b); return; }
-    if (state !== 'play') return;
+    if (state !== 'play' || bonusOpen || offline > 0) return;
     const i = cellAt(x, y);
     if (i >= 0 && S.grid[i]) { drag = { from: i, t: S.grid[i], x, y, ox: x, oy: y }; S.grid[i] = 0; Sound.pick(); }
   });
@@ -234,6 +250,14 @@
     if (b.id === 'gfx') { const Lq = ['auto', 'low', 'med', 'high']; window.Forge3D.setQ(Lq[(Lq.indexOf(window.Forge3D.gfx) + 1) % 4]); return; }
     if (b.id === 'start') { start(); return; }
     if (b.id === 'collect') { S.coins += offline; S.total += offline; offline = 0; Sound.buy(); return; }
+    if (b.id === 'off_x2') { const amt = offline; Ads.rewarded('offline_x2').then(ok => { if (!ok || offline <= 0) return; S.coins += amt * 2; S.total += amt * 2; offline = 0; Sound.fanfare(); save(); }); return; }
+    if (b.id === 'bonus') { bonusOpen = !bonusOpen; return; }
+    if (b.id === 'bx_close') { bonusOpen = false; return; }
+    if (b.id === 'b_daily') { dailyCheck(); if (S.daily.claimed) return; S.daily.claimed = true; S.daily.amt = dailyAmount(); S.coins += S.daily.amt; S.total += S.daily.amt; Sound.buy(); toast = { text: 'Daily gift!', sub: '+' + fmt(S.daily.amt) + ' coins', t: 0, tier: 0 }; save(); return; }
+    if (b.id === 'b_daily2') { Ads.rewarded('daily_x2').then(ok => { if (!ok) return; dailyCheck(); if (S.daily.doubled) return; S.daily.doubled = true; const a = S.daily.amt || dailyAmount(); S.coins += a; S.total += a; Sound.fanfare(); toast = { text: 'Gift doubled!', sub: '+' + fmt(a) + ' coins', t: 0, tier: 0 }; save(); }); return; }
+    if (b.id === 'b_over') { if (over > 0) return; Ads.rewarded('overdrive_now').then(ok => { if (!ok) return; over = 12; S.heat = 0; Sound.over(); bonusOpen = false; toast = { text: 'OVERDRIVE!', sub: 'x3 income, instant forging', t: 0, tier: 0 }; }); return; }
+    if (b.id === 'b_gem') { if (!emptyCells().length) { Sound.deny(); toast = { text: 'Board full!', sub: 'Merge gems to make room', t: 0, tier: 0 }; return; } Ads.rewarded('free_gem').then(ok => { if (!ok) return; const tr = Math.min(MAXT, spawnTier() + 1); if (forge(tr)) { discover(tr); bonusOpen = false; } save(); }); return; }
+    if (bonusOpen) return;
     if (state !== 'play') return;
     if (b.id === 'forge') tryForge();
     else if (b.id.startsWith('u_')) {
@@ -243,6 +267,9 @@
       if (S.coins >= c) { S.coins -= c; S.upg[u.id]++; Sound.buy(); save(); } else Sound.deny();
     }
   }
+  function dailyCheck() { const d = new Date().toISOString().slice(0, 10); if (!S.daily || S.daily.d !== d) S.daily = { d, claimed: false, doubled: false, amt: 0 }; }
+  function dailyAmount() { return Math.max(200, Math.round(incomeRate() * 180 / 10) * 10); }
+  let bonusOpen = false;
   function start() { state = 'play'; Platform.gameplayStart(); if (!S.grid.some(t => t)) { forge(1); forge(1); } }
 
   // ---------- Update ----------
@@ -296,6 +323,7 @@
     if (drag && !A3) { const sp = gemSprite(drag.t, cell); const s = cell * 1.25; g.drawImage(sp, drag.x - s / 2, drag.y - s / 2, s, s); }
     if (toast) drawToast();
     if (state === 'title') drawTitle();
+    if (state === 'play' && offline <= 0) { drawBonusBtn(); if (bonusOpen) drawBonus(); }
     if (offline > 0 && state === 'play') drawOffline();
     drawMute();
   }
@@ -395,6 +423,34 @@
     rbox(-bw / 2, -bh / 2, bw, bh, 18 * UI, '#ff8a3a'); text(S.total > 0 ? 'CONTINUE' : 'PLAY', 0, 2, 24 * UI, '#2a1206', 900); g.restore();
   }
 
+  function drawBonusBtn() {
+    dailyCheck();
+    const x = 8 * UI, y = 60 * UI, w = 72 * UI, h = 24 * UI;
+    addBtn('bonus', x, y, w, h); rbox(x, y, w, h, 12 * UI, bonusOpen ? 'rgba(255,207,58,0.35)' : 'rgba(138,90,255,0.55)', 'rgba(255,255,255,0.25)');
+    text('🎁 BONUS', x + w / 2, y + h / 2 + 1, 10.5 * UI, '#fff', 900);
+    if (!S.daily.claimed || (!S.daily.doubled && Ads.canShow('daily_x2'))) { g.fillStyle = '#ff5470'; g.beginPath(); g.arc(x + w - 2 * UI, y + 2 * UI, 5 * UI, 0, Math.PI * 2); g.fill(); }
+  }
+  function drawBonus() {
+    g.fillStyle = 'rgba(10,5,20,0.6)'; g.fillRect(0, 0, W, H);
+    const w = Math.min(W - 30 * UI, 360 * UI), rh = 56 * UI, gap = 10 * UI, h = 62 * UI + 3 * (rh + gap) + 4 * UI, x = (W - w) / 2, y = Math.max(100 * UI, (H - h) / 2);
+    addBtn('bx_panel', x, y, w, h); rbox(x, y, w, h, 20 * UI, '#2a1a3a', 'rgba(255,210,120,0.6)');
+    text('Forge bonuses', W / 2, y + 30 * UI, 20 * UI, '#ffcf3a', 900);
+    addBtn('bx_close', x + w - 44 * UI, y + 10 * UI, 34 * UI, 34 * UI); text('✕', x + w - 27 * UI, y + 28 * UI, 18 * UI, 'rgba(255,255,255,0.8)', 900);
+    const row = (i, id, title, sub, label, on, col) => {
+      const ry = y + 60 * UI + i * (rh + gap); rbox(x + 12 * UI, ry, w - 24 * UI, rh, 14 * UI, 'rgba(255,255,255,0.06)');
+      text(title, x + 26 * UI, ry + rh * 0.36, 15 * UI, '#fff', 800, 'left'); text(sub, x + 26 * UI, ry + rh * 0.7, 11 * UI, 'rgba(255,255,255,0.6)', 600, 'left');
+      const bw = 96 * UI, bx0 = x + w - 24 * UI - bw, by0 = ry + 9 * UI, bh = rh - 18 * UI;
+      if (on) addBtn(id, bx0, by0, bw, bh);
+      rbox(bx0, by0, bw, bh, 12 * UI, on ? col : 'rgba(255,255,255,0.08)'); text(label, bx0 + bw / 2, by0 + bh / 2 + 1, 13 * UI, on ? '#fff' : 'rgba(255,255,255,0.45)', 900);
+    };
+    const cdl = (pl) => { const c = Math.ceil(Ads.cooldownLeft(pl)); return c > 0 ? Math.floor(c / 60) + ':' + String(c % 60).padStart(2, '0') : 'Later'; };
+    if (!S.daily.claimed) row(0, 'b_daily', 'Daily gift', '+' + fmt(dailyAmount()) + ' coins, free', 'TAKE', true, '#ff8a3a');
+    else row(0, 'b_daily2', 'Daily gift x2', S.daily.doubled ? 'Come back tomorrow!' : 'Watch a short ad: +' + fmt(S.daily.amt || dailyAmount()), S.daily.doubled ? '✓' : (Ads.canShow('daily_x2') ? '▶ x2' : cdl('daily_x2')), !S.daily.doubled && Ads.canShow('daily_x2'), '#8a5aff');
+    row(1, 'b_over', 'Overdrive now', 'x3 income and instant forging, 12 s', over > 0 ? 'ON!' : (Ads.canShow('overdrive_now') ? '▶ GO' : cdl('overdrive_now')), over <= 0 && Ads.canShow('overdrive_now'), '#8a5aff');
+    const tr = Math.min(MAXT, spawnTier() + 1);
+    row(2, 'b_gem', 'Free gem', 'Get a ' + GEMS[tr - 1] + ' right away', Ads.canShow('free_gem') ? '▶ GET' : cdl('free_gem'), Ads.canShow('free_gem'), '#8a5aff');
+  }
+
   function drawOffline() {
     g.fillStyle = 'rgba(10,5,20,0.7)'; g.fillRect(0, 0, W, H);
     const w = Math.min(W - 40, 340 * UI), h = 190 * UI, x = (W - w) / 2, y = (H - h) / 2;
@@ -402,8 +458,10 @@
     text('Welcome back!', W / 2, y + 36 * UI, 22 * UI, '#fff', 900);
     text('Your gems earned while you were away:', W / 2, y + 68 * UI, 13 * UI, 'rgba(255,255,255,0.75)', 600);
     coinIcon(W / 2 - 60 * UI, y + 102 * UI, 12 * UI); text(fmt(offline), W / 2 - 40 * UI, y + 102 * UI, 26 * UI, '#ffe27a', 900, 'left');
-    const bw = 160 * UI, bh = 46 * UI; addBtn('collect', (W - bw) / 2, y + h - bh - 16 * UI, bw, bh);
-    rbox((W - bw) / 2, y + h - bh - 16 * UI, bw, bh, 14 * UI, '#ff8a3a'); text('COLLECT', W / 2, y + h - bh / 2 - 15 * UI, 18 * UI, '#2a1206', 900);
+    const bw = Math.min(140 * UI, (w - 36 * UI) / 2), bh = 46 * UI, by0 = y + h - bh - 16 * UI;
+    addBtn('collect', W / 2 - bw - 6 * UI, by0, bw, bh);
+    rbox(W / 2 - bw - 6 * UI, by0, bw, bh, 14 * UI, '#ff8a3a'); text('COLLECT', W / 2 - bw / 2 - 6 * UI, by0 + bh / 2 + 1, 17 * UI, '#2a1206', 900);
+    if (Ads.canShow('offline_x2')) { addBtn('off_x2', W / 2 + 6 * UI, by0, bw, bh); rbox(W / 2 + 6 * UI, by0, bw, bh, 14 * UI, '#8a5aff'); text('▶ x2', W / 2 + bw / 2 + 6 * UI, by0 + bh / 2 + 1, 18 * UI, '#fff', 900); }
   }
 
   function drawMute() {
@@ -431,8 +489,9 @@
   Platform.loadingStop();
   requestAnimationFrame(frame);
 
+  window.__gemBtn = (id) => { const b = buttons.find(q => q.id === id); return b ? { x: b.x, y: b.y, w: b.w, h: b.h } : null; };
   window.__gem = {
-    get state() { return state; }, get S() { return S; }, start, tryForge, autoMerge, income: incomeRate,
+    get state() { return state; }, get S() { return S; }, get over() { return over; }, start, tryForge, autoMerge, income: incomeRate,
     buy: (id) => press({ id: 'u_' + id }), reset: () => { S = fresh(); save(); }
   };
 })();
