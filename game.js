@@ -80,6 +80,23 @@
   const GEMS = ['Shard', 'Pebble', 'Quartz', 'Amber', 'Jade', 'Topaz', 'Amethyst', 'Sapphire', 'Emerald', 'Ruby', 'Opal', 'Diamond', 'Star Gem', 'Moon Gem', 'Sun Gem', 'Cosmic Gem'];
   const HUES = [200, 30, 280, 38, 150, 48, 275, 220, 140, 352, 190, 200, 55, 230, 22, 300];
   const MAXT = GEMS.length;
+  // ---------- Mines (worlds): a new mine opens after a Remelt once the Cosmic Gem is forged ----------
+  const MINES = [
+    { name: 'Ember Cave', pre: '', shift: 0, theme: { id: 0, wall: 0xffffff, glow: 0xff8a3a, ember: 0xffa050, slab: 0x8a7888 } },
+    { name: 'Frost Grotto', pre: 'Frost', shift: 190, theme: { id: 1, wall: 0x9fc8ff, glow: 0x6ac8ff, ember: 0xbfefff, slab: 0x9ab0c8 } },
+    { name: 'Jungle Hollow', pre: 'Leaf', shift: 110, theme: { id: 2, wall: 0xa8e0a0, glow: 0x7aff8a, ember: 0xd8ff8a, slab: 0x7f9a74 } },
+    { name: 'Lava Depths', pre: 'Magma', shift: 330, theme: { id: 3, wall: 0xff9a8a, glow: 0xff4a2a, ember: 0xffd04a, slab: 0x8a5a50 } },
+    { name: 'Cloud Quarry', pre: 'Cloud', shift: 60, theme: { id: 4, wall: 0xffe8ff, glow: 0xffb0ff, ember: 0xffffff, slab: 0xc8b8d8 } },
+    { name: 'Star Mine', pre: 'Star-born', shift: 250, theme: { id: 5, wall: 0xb0a0ff, glow: 0x8a6aff, ember: 0xfff08a, slab: 0x6a6090 } }
+  ];
+  const REMELT_AT = 12;                       // Diamond: first Remelt possible
+  const mineOf = () => MINES[Math.min(MINES.length - 1, S.mine || 0)];
+  const gemName = (t, m) => { const M = MINES[m === undefined ? (S.mine || 0) : m]; return (M.pre ? M.pre + ' ' : '') + GEMS[t - 1]; };
+  let HUESM = HUES.slice();
+  function applyMine() { const sh = mineOf().shift; HUESM = HUES.map(h => (h + sh) % 360); }
+  const dustFor = () => S.maxT < REMELT_AT ? 0 : Math.round(Math.pow(2, S.maxT - REMELT_AT + 1) * (1 + (S.mine || 0) * 0.5));
+  const dustMul = () => 1 + 0.05 * (S.dust || 0);
+  const mineMul = () => Math.pow(3, S.mine || 0);
   const COLS = 5, ROWS = 6;
   const UPG = [
     { id: 'speed', name: 'Forge Speed', desc: 'Faster forging', base: 25, mul: 2.0, max: 20 },
@@ -89,19 +106,24 @@
   ];
 
   let S = load();
-  function fresh() { return { grid: Array(COLS * ROWS).fill(0), coins: 0, upg: { speed: 0, auto: 0, quality: 0, polish: 0 }, maxT: 1, heat: 0, total: 0, saved: Date.now(), won: false }; }
+  function fresh() { return { grid: Array(COLS * ROWS).fill(0), coins: 0, upg: { speed: 0, auto: 0, quality: 0, polish: 0 }, maxT: 1, heat: 0, total: 0, saved: Date.now(), won: false, mine: 0, minesOpen: 1, dust: 0, remelts: 0, album: [0, 0, 0, 0, 0, 0], albumPaid: [0, 0, 0, 0, 0, 0] }; }
   function load() {
     const s = store.get('save', null);
     if (!s || !Array.isArray(s.grid) || s.grid.length !== COLS * ROWS) return fresh();
-    return Object.assign(fresh(), s);
+    const r = Object.assign(fresh(), s);
+    if (!Array.isArray(r.album) || r.album.length < 6) r.album = [0, 0, 0, 0, 0, 0];
+    if (!Array.isArray(r.albumPaid) || r.albumPaid.length < 6) r.albumPaid = [0, 0, 0, 0, 0, 0];
+    r.album[r.mine || 0] = Math.max(r.album[r.mine || 0] || 0, r.maxT || 1);   // migrate: old progress goes into the album
+    return r;
   }
   function save() { S.saved = Date.now(); store.set('save', S); }
 
   const gemIncome = (t) => t <= 0 ? 0 : Math.pow(2.25, t - 1);
   function incomeRate() {
     let r = 0; for (const t of S.grid) r += gemIncome(t);
-    return r * (1 + 0.25 * S.upg.polish) * (over > 0 ? 3 : 1);
+    return r * baseMul() * (over > 0 ? 3 : 1);
   }
+  function baseMul() { return (1 + 0.25 * S.upg.polish) * dustMul() * mineMul(); }
   const forgeCd = () => 2.0 * Math.pow(0.9, S.upg.speed);
   const autoCd = () => S.upg.auto ? 6 * Math.pow(0.86, S.upg.auto - 1) : Infinity;
   const spawnTier = () => 1 + S.upg.quality;
@@ -138,11 +160,11 @@
 
   // ---------- Gem art (cached sprites) ----------
   const sprites = {};
-  function gemSprite(t, size) {
-    const key = t + '_' + Math.round(size);
+  function gemSprite(t, size, mm) {
+    const mi = mm === undefined ? (S.mine || 0) : mm, key = t + '_' + Math.round(size) + '_' + mi;
     if (sprites[key]) return sprites[key];
     const c = document.createElement('canvas'), s = Math.ceil(size * DPR * 1.3); c.width = c.height = s;
-    const x = c.getContext('2d'), r = s * 0.36, cx = s / 2, cy = s / 2, h = HUES[t - 1];
+    const x = c.getContext('2d'), r = s * 0.36, cx = s / 2, cy = s / 2, h = (HUES[t - 1] + MINES[mi].shift) % 360;
     const sides = [3, 4, 5, 6, 8][(t - 1) % 5] + (t > 10 ? 2 : 0), rot = -Math.PI / 2 + (sides % 2 ? 0 : Math.PI / sides);
     const pts = []; for (let i = 0; i < sides; i++) { const a = rot + i / sides * Math.PI * 2; pts.push([cx + Math.cos(a) * r, cy + Math.sin(a) * r * (t % 3 === 0 ? 0.92 : 1)]); }
     // glow
@@ -176,7 +198,7 @@
   let offline = 0;
   (() => {
     const away = Math.min(8 * 3600, (Date.now() - (S.saved || Date.now())) / 1000);
-    if (away > 60) { let r = 0; for (const t of S.grid) r += gemIncome(t); offline = r * (1 + 0.25 * S.upg.polish) * away * 0.5; }
+    if (away > 60) { let r = 0; for (const t of S.grid) r += gemIncome(t); offline = r * baseMul() * away * 0.5; }
   })();
 
   function emptyCells() { const e = []; S.grid.forEach((t, i) => { if (!t) e.push(i); }); return e; }
@@ -186,11 +208,34 @@
   }
   function discover(t) {
     if (t > S.maxT) {
-      S.maxT = t; toast = { text: 'New gem: ' + GEMS[t - 1] + '!', sub: '+' + fmt(gemIncome(t)) + '/s each', t: 0, tier: t };
+      S.maxT = t; albumMark(t); toast = { text: 'New gem: ' + gemName(t) + '!', sub: '+' + fmt(gemIncome(t)) + '/s each', t: 0, tier: t };
       Sound.fanfare(); Platform.happytime();
-      if (t === MAXT && !S.won) { S.won = true; toast.text = 'COSMIC GEM FORGED!'; toast.sub = 'You mastered the forge. Keep going!'; }
+      if (t === MAXT && !S.won) { S.won = true; toast.text = 'COSMIC GEM FORGED!'; toast.sub = (S.mine || 0) < MINES.length - 1 ? 'Remelt to open a new mine!' : 'You mastered every mine!'; }
+      if (t === REMELT_AT && !S.remelts) setTimeout(() => { toast = { text: 'Remelt unlocked!', sub: 'Tap ⭐ REMELT for stardust: +5% income forever', t: 0, tier: 0 }; }, 2700);
     }
   }
+  function albumMark(t) {
+    const m = S.mine || 0; if (t <= (S.album[m] || 0)) return;
+    S.album[m] = t;
+    if (t >= MAXT && !S.albumPaid[m]) { S.albumPaid[m] = 1; const d = 10 * (m + 1); S.dust += d; setTimeout(() => { toast = { text: 'Album page complete!', sub: MINES[m].name + ': +' + d + ' stardust', t: 0, tier: 0 }; Sound.fanfare(); }, 5400); }
+  }
+  function remelt() {
+    const d = dustFor(); if (!d) return;
+    const nextMine = S.won && (S.mine || 0) < MINES.length - 1;
+    S.dust += d; S.remelts = (S.remelts || 0) + 1;
+    if (nextMine) { S.mine = (S.mine || 0) + 1; S.minesOpen = Math.max(S.minesOpen || 1, S.mine + 1); }
+    S.grid = Array(COLS * ROWS).fill(0); S.coins = 0; S.upg = { speed: 0, auto: 0, quality: 0, polish: 0 }; S.maxT = 1; S.heat = 0; S.won = false;
+    over = 0; forgeT = 0; autoT = 0; anim = Array(COLS * ROWS).fill(0); applyMine(); forge(1); forge(1); albumMark(1);
+    remeltOpen = false; Sound.fanfare(); Platform.happytime(); save();
+    toast = { text: nextMine ? 'Welcome to ' + mineOf().name + '!' : 'Remelted!', sub: '+' + d + ' stardust  •  income x' + (dustMul() * mineMul()).toFixed(dustMul() * mineMul() >= 10 ? 0 : 2), t: 0, tier: 0 };
+  }
+  function goMine(m) {   // revisit an opened mine (keeps the stardust; board restarts)
+    if (m === (S.mine || 0) || m >= (S.minesOpen || 1)) return;
+    S.mine = m; S.grid = Array(COLS * ROWS).fill(0); S.coins = 0; S.upg = { speed: 0, auto: 0, quality: 0, polish: 0 }; S.maxT = 1; S.won = false; S.heat = 0;
+    anim = Array(COLS * ROWS).fill(0); applyMine(); forge(1); forge(1); albumOpen = false; save();
+  }
+  let remeltOpen = false, albumOpen = false, mineConfirm = -1;
+  applyMine();
   function cellAt(x, y) {
     const c = Math.floor((x - bx) / cell), r = Math.floor((y - by) / cell);
     if (c < 0 || r < 0 || c >= COLS || r >= ROWS) return -1; return r * COLS + c;
@@ -208,7 +253,7 @@
     try { cv.setPointerCapture(e.pointerId); } catch (er) {}
     const b = hit(x, y);
     if (b) { press(b); return; }
-    if (state !== 'play' || bonusOpen || offline > 0) return;
+    if (state !== 'play' || bonusOpen || remeltOpen || albumOpen || offline > 0) return;
     const i = cellAt(x, y);
     if (i >= 0 && S.grid[i]) { drag = { from: i, t: S.grid[i], x, y, ox: x, oy: y }; S.grid[i] = 0; Sound.pick(); }
   });
@@ -251,13 +296,20 @@
     if (b.id === 'start') { start(); return; }
     if (b.id === 'collect') { S.coins += offline; S.total += offline; offline = 0; Sound.buy(); return; }
     if (b.id === 'off_x2') { const amt = offline; Ads.rewarded('offline_x2').then(ok => { if (!ok || offline <= 0) return; S.coins += amt * 2; S.total += amt * 2; offline = 0; Sound.fanfare(); save(); }); return; }
-    if (b.id === 'bonus') { bonusOpen = !bonusOpen; return; }
+    if (b.id === 'bonus') { bonusOpen = !bonusOpen; remeltOpen = albumOpen = false; return; }
+    if (b.id === 'remelt') { remeltOpen = !remeltOpen; bonusOpen = albumOpen = false; return; }
+    if (b.id === 'album') { albumOpen = !albumOpen; bonusOpen = remeltOpen = false; mineConfirm = -1; return; }
+    if (b.id === 'rm_close') { remeltOpen = false; return; }
+    if (b.id === 'rm_go') { remelt(); return; }
+    if (b.id === 'al_close') { albumOpen = false; return; }
+    if (b.id.startsWith('al_m')) { const m = +b.id.slice(4); if (mineConfirm === m) goMine(m); else mineConfirm = m; return; }
+    if (b.id === 'rm_panel' || b.id === 'al_panel') return;
     if (b.id === 'bx_close') { bonusOpen = false; return; }
     if (b.id === 'b_daily') { dailyCheck(); if (S.daily.claimed) return; S.daily.claimed = true; S.daily.amt = dailyAmount(); S.coins += S.daily.amt; S.total += S.daily.amt; Sound.buy(); toast = { text: 'Daily gift!', sub: '+' + fmt(S.daily.amt) + ' coins', t: 0, tier: 0 }; save(); return; }
     if (b.id === 'b_daily2') { Ads.rewarded('daily_x2').then(ok => { if (!ok) return; dailyCheck(); if (S.daily.doubled) return; S.daily.doubled = true; const a = S.daily.amt || dailyAmount(); S.coins += a; S.total += a; Sound.fanfare(); toast = { text: 'Gift doubled!', sub: '+' + fmt(a) + ' coins', t: 0, tier: 0 }; save(); }); return; }
     if (b.id === 'b_over') { if (over > 0) return; Ads.rewarded('overdrive_now').then(ok => { if (!ok) return; over = 12; S.heat = 0; Sound.over(); bonusOpen = false; toast = { text: 'OVERDRIVE!', sub: 'x3 income, instant forging', t: 0, tier: 0 }; }); return; }
     if (b.id === 'b_gem') { if (!emptyCells().length) { Sound.deny(); toast = { text: 'Board full!', sub: 'Merge gems to make room', t: 0, tier: 0 }; return; } Ads.rewarded('free_gem').then(ok => { if (!ok) return; const tr = Math.min(MAXT, spawnTier() + 1); if (forge(tr)) { discover(tr); bonusOpen = false; } save(); }); return; }
-    if (bonusOpen) return;
+    if (bonusOpen || remeltOpen || albumOpen) return;
     if (state !== 'play') return;
     if (b.id === 'forge') tryForge();
     else if (b.id.startsWith('u_')) {
@@ -308,7 +360,7 @@
   function ensure3D() { if (F3 === null) { F3 = false; try { const c3 = document.getElementById('g3'); F3 = !!(c3 && window.Forge3D && !/[?&]flat/.test(location.search) && window.Forge3D.init(c3)); if (!F3 && c3) c3.style.display = 'none'; } catch (e) { F3 = false; } } return F3; }
   function render() {
     A3 = false;
-    if (ensure3D()) { try { A3 = !!window.Forge3D.frame({ w: W, h: H, dpr: DPR, bx, by, cell, COLS, ROWS, grid: S.grid, anim, drag, time, over, HUES, playing: state === 'play' }); } catch (e) { console.error(e); F3 = false; const c3 = document.getElementById('g3'); if (c3) c3.style.display = 'none'; } }
+    if (ensure3D()) { try { A3 = !!window.Forge3D.frame({ w: W, h: H, dpr: DPR, bx, by, cell, COLS, ROWS, grid: S.grid, anim, drag, time, over, HUES: HUESM, theme: mineOf().theme, playing: state === 'play' }); } catch (e) { console.error(e); F3 = false; const c3 = document.getElementById('g3'); if (c3) c3.style.display = 'none'; } }
     if (A3) { g.clearRect(0, 0, W, H); if (over > 0) { g.fillStyle = 'rgba(255,90,30,0.08)'; g.fillRect(0, 0, W, H); } } else {
     // background: warm forge gradient
     const bgG = g.createLinearGradient(0, 0, 0, H);
@@ -318,12 +370,12 @@
     drawBoard();
     drawTop();
     drawPanel();
-    for (const p of fx) { const k = p.t / 0.6; g.fillStyle = `hsla(${p.h},100%,75%,${1 - k})`; g.beginPath(); g.arc(p.x, p.y, 3 * UI * (1 - k) + 1, 0, Math.PI * 2); g.fill(); }
+    for (const p of fx) { const k = p.t / 0.6; g.fillStyle = `hsla(${(p.h + mineOf().shift) % 360},100%,75%,${1 - k})`; g.beginPath(); g.arc(p.x, p.y, 3 * UI * (1 - k) + 1, 0, Math.PI * 2); g.fill(); }
     for (const f of floats) { g.globalAlpha = 1 - f.t; text(f.s, f.x, f.y - f.t * 30 * UI, 12 * UI, '#ffe27a', 800); g.globalAlpha = 1; }
     if (drag && !A3) { const sp = gemSprite(drag.t, cell); const s = cell * 1.25; g.drawImage(sp, drag.x - s / 2, drag.y - s / 2, s, s); }
     if (toast) drawToast();
     if (state === 'title') drawTitle();
-    if (state === 'play' && offline <= 0) { drawBonusBtn(); if (bonusOpen) drawBonus(); }
+    if (state === 'play' && offline <= 0) { drawBonusBtn(); drawMetaBtns(); if (bonusOpen) drawBonus(); if (remeltOpen) drawRemelt(); if (albumOpen) drawAlbum(); }
     if (offline > 0 && state === 'play') drawOffline();
     drawMute();
   }
@@ -365,8 +417,8 @@
     const hg = g.createLinearGradient(hx, 0, hx + hw, 0); hg.addColorStop(0, '#ff8a3a'); hg.addColorStop(1, '#ff3a6a');
     if (k > 0) rbox(hx, hy, Math.max(7, hw * k), 7 * UI, 4, hg);
     text(over > 0 ? 'OVERDRIVE' : 'HEAT', hx - 8 * UI, hy + 4 * UI, 10 * UI, over > 0 ? '#ffb07a' : 'rgba(255,255,255,0.5)', 800, 'right');
-    text(GEMS[S.maxT - 1], 14 * UI, 34 * UI, 13 * UI, `hsl(${HUES[S.maxT - 1]},90%,75%)`, 800, 'left');
-    text('best gem', 14 * UI, 52 * UI, 10 * UI, 'rgba(255,255,255,0.5)', 600, 'left');
+    text(gemName(S.maxT), 14 * UI, 34 * UI, 13 * UI, `hsl(${HUESM[S.maxT - 1]},90%,75%)`, 800, 'left');
+    text(mineOf().name + ((S.dust || 0) ? '  •  ⭐' + S.dust : ''), 14 * UI, 52 * UI, 10 * UI, 'rgba(255,255,255,0.5)', 600, 'left');
   }
 
   function drawPanel() {
@@ -381,7 +433,7 @@
     rbox(fx0, fy0, fw, fh, 16 * UI, ready ? '#ff8a3a' : 'rgba(255,138,58,0.35)', null);
     if (!ready) { const k = 1 - forgeT / forgeCd(); rbox(fx0, fy0, Math.max(16, fw * k), fh, 16 * UI, 'rgba(255,170,90,0.55)'); }
     text('FORGE', fx0 + fw / 2, fy0 + fh / 2 - (p.vertical ? 8 : 0) * UI, 24 * UI, '#2a1206', 900);
-    if (p.vertical) text(GEMS[spawnTier() - 1] + (S.upg.auto ? '  •  auto ' + autoCd().toFixed(1) + 's' : ''), fx0 + fw / 2, fy0 + fh / 2 + 20 * UI, 12 * UI, '#2a1206', 700);
+    if (p.vertical) text(gemName(spawnTier()) + (S.upg.auto ? '  •  auto ' + autoCd().toFixed(1) + 's' : ''), fx0 + fw / 2, fy0 + fh / 2 + 20 * UI, 12 * UI, '#2a1206', 700);
     UPG.forEach((u, i) => {
       const c = i % cols, r = Math.floor(i / cols);
       const x = ux + c * (uw + gap), y = uy + r * (uh + gap);
@@ -448,9 +500,65 @@
     else row(0, 'b_daily2', 'Daily gift x2', S.daily.doubled ? 'Come back tomorrow!' : 'Watch a short ad: +' + fmt(S.daily.amt || dailyAmount()), S.daily.doubled ? '✓' : (Ads.canShow('daily_x2') ? '▶ x2' : cdl('daily_x2')), !S.daily.doubled && Ads.canShow('daily_x2'), '#8a5aff');
     row(1, 'b_over', 'Overdrive now', 'x3 income and instant forging, 12 s', over > 0 ? 'ON!' : (Ads.canShow('overdrive_now') ? '▶ GO' : cdl('overdrive_now')), over <= 0 && Ads.canShow('overdrive_now'), '#8a5aff');
     const tr = Math.min(MAXT, spawnTier() + 1);
-    row(2, 'b_gem', 'Free gem', 'Get a ' + GEMS[tr - 1] + ' right away', Ads.canShow('free_gem') ? '▶ GET' : cdl('free_gem'), Ads.canShow('free_gem'), '#8a5aff');
+    row(2, 'b_gem', 'Free gem', 'Get a ' + gemName(tr) + ' right away', Ads.canShow('free_gem') ? '▶ GET' : cdl('free_gem'), Ads.canShow('free_gem'), '#8a5aff');
   }
 
+  function drawMetaBtns() {
+    const h = 24 * UI, w = 72 * UI, x = 8 * UI;
+    let y = 88 * UI;
+    addBtn('album', x, y, w, h); rbox(x, y, w, h, 12 * UI, albumOpen ? 'rgba(255,207,58,0.35)' : 'rgba(60,140,200,0.55)', 'rgba(255,255,255,0.25)');
+    text('📖 ALBUM', x + w / 2, y + h / 2 + 1, 10.5 * UI, '#fff', 900);
+    if (S.maxT >= REMELT_AT) {
+      y += h + 4 * UI; addBtn('remelt', x, y, w, h);
+      const pulse = S.won ? 0.75 + Math.sin(time * 4) * 0.25 : 0.6;
+      rbox(x, y, w, h, 12 * UI, remeltOpen ? 'rgba(255,207,58,0.35)' : `rgba(255,170,40,${pulse})`, 'rgba(255,255,255,0.3)');
+      text('⭐ REMELT', x + w / 2, y + h / 2 + 1, 10.5 * UI, '#fff', 900);
+    }
+  }
+  function drawRemelt() {
+    g.fillStyle = 'rgba(10,5,20,0.65)'; g.fillRect(0, 0, W, H);
+    const w = Math.min(W - 30 * UI, 360 * UI), h = 300 * UI, x = (W - w) / 2, y = Math.max(100 * UI, (H - h) / 2);
+    addBtn('rm_panel', x, y, w, h); rbox(x, y, w, h, 20 * UI, '#2a1a3a', 'rgba(255,210,120,0.6)');
+    addBtn('rm_close', x + w - 44 * UI, y + 10 * UI, 34 * UI, 34 * UI); text('✕', x + w - 27 * UI, y + 28 * UI, 18 * UI, 'rgba(255,255,255,0.8)', 900);
+    const d = dustFor(), nextMine = S.won && (S.mine || 0) < MINES.length - 1;
+    text('Remelt the forge', W / 2, y + 32 * UI, 20 * UI, '#ffcf3a', 900);
+    text('Melt all gems into stardust.', W / 2, y + 66 * UI, 13 * UI, 'rgba(255,255,255,0.8)', 600);
+    text('Coins, gems and upgrades start over,', W / 2, y + 86 * UI, 12 * UI, 'rgba(255,255,255,0.6)', 600);
+    text('but every ⭐ gives +5% income forever.', W / 2, y + 104 * UI, 12 * UI, 'rgba(255,255,255,0.6)', 600);
+    text('⭐ +' + d, W / 2, y + 142 * UI, 30 * UI, '#ffe27a', 900);
+    text('Income bonus: x' + dustMul().toFixed(2) + '  →  x' + (1 + 0.05 * ((S.dust || 0) + d)).toFixed(2), W / 2, y + 174 * UI, 12 * UI, '#9dffb5', 700);
+    text(nextMine ? 'NEW MINE: ' + MINES[S.mine + 1].name + ' (income x' + Math.pow(3, S.mine + 1) + ')' : (S.mine || 0) < MINES.length - 1 ? 'Forge the Cosmic Gem first to open a new mine' : 'Bigger gems = more stardust', W / 2, y + 196 * UI, 11.5 * UI, nextMine ? '#8fd8ff' : 'rgba(255,255,255,0.55)', 800);
+    const bw = 200 * UI, bh = 50 * UI, bx0 = (W - bw) / 2, by0 = y + h - bh - 22 * UI;
+    addBtn('rm_go', bx0, by0, bw, bh); rbox(bx0, by0, bw, bh, 16 * UI, '#ff8a3a'); text('REMELT ⭐' + d, W / 2, by0 + bh / 2 + 1, 19 * UI, '#2a1206', 900);
+  }
+  function drawAlbum() {
+    g.fillStyle = 'rgba(10,5,20,0.7)'; g.fillRect(0, 0, W, H);
+    const w = Math.min(W - 20 * UI, 440 * UI), x = (W - w) / 2, cs = Math.min((w - 40 * UI) / 8, 44 * UI), rowH = cs * 2 + 26 * UI;
+    const h = Math.min(H - 20 * UI, 70 * UI + MINES.length * rowH), y = Math.max(10 * UI, (H - h) / 2);
+    addBtn('al_panel', x, y, w, h); rbox(x, y, w, h, 20 * UI, '#2a1a3a', 'rgba(255,210,120,0.6)');
+    addBtn('al_close', x + w - 44 * UI, y + 8 * UI, 34 * UI, 34 * UI); text('✕', x + w - 27 * UI, y + 26 * UI, 18 * UI, 'rgba(255,255,255,0.8)', 900);
+    const found = S.album.reduce((a, v) => a + (v || 0), 0);
+    text('Gem Album  ' + found + '/' + (MAXT * MINES.length), x + 18 * UI, y + 26 * UI, 17 * UI, '#ffcf3a', 900, 'left');
+    text('Full page = bonus stardust. Tap an open mine twice to travel there.', x + 18 * UI, y + 48 * UI, 10 * UI, 'rgba(255,255,255,0.6)', 600, 'left');
+    const sc = Math.min(1, (h - 62 * UI) / (MINES.length * rowH));
+    const csz = cs * sc, rh = rowH * sc;
+    MINES.forEach((M, m) => {
+      const ry = y + 62 * UI + m * rh, open = m < (S.minesOpen || 1), cur = m === (S.mine || 0);
+      const label = (open ? M.name : '🔒 ' + M.name) + (S.albumPaid[m] ? '  ✓' : '  (+' + (10 * (m + 1)) + '⭐)') + (cur ? '  • here' : '');
+      text(label, x + 18 * UI, ry + 9 * UI * sc, 12 * UI * Math.max(0.8, sc), cur ? '#ffe27a' : open ? '#fff' : 'rgba(255,255,255,0.4)', 800, 'left');
+      if (open && !cur) {
+        const bw = 78 * UI, bh = 20 * UI * Math.max(0.8, sc), bx0 = x + w - bw - 14 * UI;
+        addBtn('al_m' + m, bx0, ry, bw, bh); rbox(bx0, ry, bw, bh, 9 * UI, mineConfirm === m ? '#ff8a3a' : 'rgba(255,255,255,0.12)');
+        text(mineConfirm === m ? 'Sure? Tap' : 'GO THERE', bx0 + bw / 2, ry + bh / 2 + 1, 9.5 * UI, mineConfirm === m ? '#2a1206' : '#fff', 900);
+      }
+      for (let t = 1; t <= MAXT; t++) {
+        const c = (t - 1) % 8, r = Math.floor((t - 1) / 8), gx = x + 18 * UI + c * (csz + 2), gy = ry + 18 * UI * sc + r * (csz + 2);
+        rbox(gx, gy, csz, csz, 6 * UI, 'rgba(255,255,255,0.05)');
+        if (t <= (S.album[m] || 0)) g.drawImage(gemSprite(t, csz, m), gx - csz * 0.15, gy - csz * 0.15, csz * 1.3, csz * 1.3);
+        else text('?', gx + csz / 2, gy + csz / 2, csz * 0.4, 'rgba(255,255,255,0.18)', 900);
+      }
+    });
+  }
   function drawOffline() {
     g.fillStyle = 'rgba(10,5,20,0.7)'; g.fillRect(0, 0, W, H);
     const w = Math.min(W - 40, 340 * UI), h = 190 * UI, x = (W - w) / 2, y = (H - h) / 2;
@@ -492,6 +600,6 @@
   window.__gemBtn = (id) => { const b = buttons.find(q => q.id === id); return b ? { x: b.x, y: b.y, w: b.w, h: b.h } : null; };
   window.__gem = {
     get state() { return state; }, get S() { return S; }, get over() { return over; }, start, tryForge, autoMerge, income: incomeRate,
-    buy: (id) => press({ id: 'u_' + id }), reset: () => { S = fresh(); save(); }
+    buy: (id) => press({ id: 'u_' + id }), press: (id) => press({ id }), remelt, goMine, dust: dustFor, reset: () => { S = fresh(); save(); }
   };
 })();

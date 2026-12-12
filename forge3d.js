@@ -41,9 +41,9 @@
   function sides2() { return 0; }
   const matCache = {};
   function gemMat(t, hue) {
-    if (matCache[t]) return matCache[t];
+    const mk = t + ':' + hue; if (matCache[mk]) return matCache[mk];
     const col = new T.Color().setHSL(hue / 360, t === 12 ? 0.12 : 0.85, t >= 12 ? 0.6 : 0.5);
-    return (matCache[t] = { body: new T.MeshPhongMaterial({ color: col, emissive: col.clone().multiplyScalar(0.16), specular: 0xffffff, shininess: 140, flatShading: true }), top: new T.MeshPhongMaterial({ color: col.clone().lerp(new T.Color(0xffffff), 0.22), emissive: col.clone().multiplyScalar(0.2), specular: 0xffffff, shininess: 200, flatShading: true, transparent: true, opacity: 0.92 }), col });
+    return (matCache[mk] = { body: new T.MeshPhongMaterial({ color: col, emissive: col.clone().multiplyScalar(0.16), specular: 0xffffff, shininess: 140, flatShading: true }), top: new T.MeshPhongMaterial({ color: col.clone().lerp(new T.Color(0xffffff), 0.22), emissive: col.clone().multiplyScalar(0.2), specular: 0xffffff, shininess: 200, flatShading: true, transparent: true, opacity: 0.92 }), col });
   }
   function makeGem(t, hue) {
     const gg = geoFor(t), m = gemMat(t, hue), grp = new T.Group(), inner = new T.Group();
@@ -59,21 +59,22 @@
   }
   const cells = []; let dragGem = null;
   // ---------- table + background ----------
+  let TH = { id: 0, wall: 0xffffff, glow: 0xff8a3a, ember: 0xffa050, slab: 0x8a7888 };
   function buildBg(over) {
     while (bgGrp.children.length) bgGrp.remove(bgGrp.children[0]);
-    const wall = new T.Mesh(new T.PlaneGeometry(W, H), new T.MeshBasicMaterial({ map: over ? caveHot : caveTex })); wall.position.set(W / 2, -H / 2, -1500); bgGrp.add(wall);
+    const wall = new T.Mesh(new T.PlaneGeometry(W, H), new T.MeshBasicMaterial({ map: over ? caveHot : caveTex, color: over ? 0xffffff : TH.wall })); wall.position.set(W / 2, -H / 2, -1500); bgGrp.add(wall);
     // furnace glow behind the table top
-    const f = new T.Sprite(new T.SpriteMaterial({ map: glowTex, color: over ? 0xff6a2a : 0xff8a3a, transparent: true, opacity: 0.35, depthWrite: false, blending: T.AdditiveBlending })); f.scale.set(Math.max(W, H) * 0.9, Math.max(W, H) * 0.6, 1); f.position.set(W / 2, -H * 0.05, -1400); f.userData.pulse = 0.35; bgGrp.add(f);
+    const f = new T.Sprite(new T.SpriteMaterial({ map: glowTex, color: over ? 0xff6a2a : TH.glow, transparent: true, opacity: 0.35, depthWrite: false, blending: T.AdditiveBlending })); f.scale.set(Math.max(W, H) * 0.9, Math.max(W, H) * 0.6, 1); f.position.set(W / 2, -H * 0.05, -1400); f.userData.pulse = 0.35; bgGrp.add(f);
     // embers
     const n = [30, 70, 120][Q], pos = new Float32Array(n * 3); for (let i = 0; i < n; i++) { pos[i * 3] = Math.random() * W; pos[i * 3 + 1] = -Math.random() * H; pos[i * 3 + 2] = -1300; }
     const eg = new T.BufferGeometry(); eg.setAttribute('position', new T.BufferAttribute(pos, 3));
-    const em = new T.Points(eg, new T.PointsMaterial({ map: glowTex, color: 0xffa050, size: 7 * Math.min(DPR, 2), sizeAttenuation: false, transparent: true, opacity: 0.8, depthWrite: false, blending: T.AdditiveBlending })); em.userData.embers = true; bgGrp.add(em);
+    const em = new T.Points(eg, new T.PointsMaterial({ map: glowTex, color: over ? 0xffa050 : TH.ember, size: 7 * Math.min(DPR, 2), sizeAttenuation: false, transparent: true, opacity: 0.8, depthWrite: false, blending: T.AdditiveBlending })); em.userData.embers = true; bgGrp.add(em);
   }
   function buildTable(o) {
     while (tblGrp.children.length) tblGrp.remove(tblGrp.children[0]);
     const { bx, by, cell, COLS, ROWS } = o, pad = cell * 0.1, tw = COLS * cell + pad * 2, th = ROWS * cell + pad * 2;
     const tex = stoneTex.clone(); tex.needsUpdate = true; tex.repeat.set(tw / 220, th / 220);
-    const slab = new T.Mesh(new T.BoxGeometry(tw, th, cell * 0.5), new T.MeshLambertMaterial({ map: tex, color: 0x8a7888 })); slab.position.set(bx + COLS * cell / 2, -(by + ROWS * cell / 2), -cell * 0.3); slab.receiveShadow = true; tblGrp.add(slab);
+    const slab = new T.Mesh(new T.BoxGeometry(tw, th, cell * 0.5), new T.MeshLambertMaterial({ map: tex, color: TH.slab })); slab.position.set(bx + COLS * cell / 2, -(by + ROWS * cell / 2), -cell * 0.3); slab.receiveShadow = true; tblGrp.add(slab);
     // golden rim
     const rimM = new T.MeshPhongMaterial({ color: 0xd8a040, specular: 0xfff0c0, shininess: 80 });
     for (const [x, y, w, h] of [[0, -th / 2, tw + cell * 0.12, cell * 0.12], [0, th / 2, tw + cell * 0.12, cell * 0.12], [-tw / 2, 0, cell * 0.12, th], [tw / 2, 0, cell * 0.12, th]]) { const r = new T.Mesh(new T.BoxGeometry(w, h, cell * 0.16), rimM); r.position.set(slab.position.x + x, slab.position.y + y, -cell * 0.02); tblGrp.add(r); }
@@ -110,8 +111,8 @@
     if (o.w !== W || o.h !== H || o.dpr !== DPR) { W = o.w; H = o.h; DPR = o.dpr; R.setSize(W, H, false); cam.left = 0; cam.right = W; cam.top = 0; cam.bottom = -H; cam.updateProjectionMatrix(); tblKey = bgKey = ''; }
     R.setPixelRatio([1, Math.min(DPR, 1.5), Math.min(DPR, 2)][Q]);
     const ov = o.over > 0;
-    const bk = W + 'x' + H + ':' + Q + ':' + ov; if (bk !== bgKey) { bgKey = bk; buildBg(ov); }
-    const tk = o.bx + ':' + o.by + ':' + o.cell + ':' + Q; if (tk !== tblKey) { tblKey = tk; buildTable(o); }
+    TH = o.theme || TH; const bk = W + 'x' + H + ':' + Q + ':' + ov + ':' + TH.id; if (bk !== bgKey) { bgKey = bk; buildBg(ov); }
+    const tk = o.bx + ':' + o.by + ':' + o.cell + ':' + Q + ':' + TH.id; if (tk !== tblKey) { tblKey = tk; buildTable(o); }
     for (const c of bgGrp.children) {
       if (c.userData.pulse) c.material.opacity = c.userData.pulse * (0.85 + Math.sin(o.time * 2.3) * 0.12 + (ov ? 0.4 : 0));
       if (c.userData.embers) { const a = c.geometry.attributes.position.array; for (let i = 0; i < a.length; i += 3) { a[i + 1] += dt * (25 + (i % 7) * 6) * (ov ? 2.2 : 1); a[i] += Math.sin(o.time + i) * dt * 8; if (a[i + 1] > 0) { a[i + 1] = -H; a[i] = Math.random() * W; } } c.geometry.attributes.position.needsUpdate = true; }
@@ -121,9 +122,9 @@
     const { grid, cell, bx, by, COLS, HUES, anim } = o;
     for (let i = 0; i < grid.length; i++) {
       const t = grid[i]; let c = cells[i];
-      if (c && c.t !== t) { gemGrp.remove(c.grp); c = cells[i] = null; }
+      if (c && (c.t !== t || c.hue !== HUES[t - 1])) { gemGrp.remove(c.grp); c = cells[i] = null; }
       if (!t) continue;
-      if (!c) c = cells[i] = makeGem(t, HUES[t - 1]);
+      if (!c) { c = cells[i] = makeGem(t, HUES[t - 1]); c.hue = HUES[t - 1]; }
       let sc = 1; if (anim[i] > 0) sc = anim[i] < 0.5 ? 0.6 + anim[i] * 1.4 : 1.3 - (anim[i] - 0.5) * 0.6;
       const x = bx + (i % COLS + 0.5) * cell, y = by + (Math.floor(i / COLS) + 0.5) * cell, bob = Math.sin(o.time * 2 + i) * cell * 0.025;
       c.grp.position.set(x, -y + bob, cell * 0.42); const s = cell * 0.36 * sc * (1 + Math.min(t, 16) * 0.008); c.grp.scale.setScalar(s);
@@ -137,7 +138,7 @@
     prevGrid = grid.slice();
     // dragged gem
     if (o.drag) {
-      if (!dragGem || dragGem.t !== o.drag.t) { if (dragGem) gemGrp.remove(dragGem.grp); dragGem = makeGem(o.drag.t, HUES[o.drag.t - 1]); }
+      if (!dragGem || dragGem.t !== o.drag.t || dragGem.hue !== HUES[o.drag.t - 1]) { if (dragGem) gemGrp.remove(dragGem.grp); dragGem = makeGem(o.drag.t, HUES[o.drag.t - 1]); dragGem.hue = HUES[o.drag.t - 1]; }
       dragGem.grp.position.set(o.drag.x, -o.drag.y, cell * 1.4); dragGem.grp.scale.setScalar(cell * 0.46); dragGem.inner.rotation.y = o.time * 3; if (dragGem.glow) dragGem.glow.scale.set(3.4, 3.4, 1);
     } else if (dragGem) { gemGrp.remove(dragGem.grp); dragGem = null; }
     for (let k = bursts.length - 1; k >= 0; k--) { const b = bursts[k]; b.t += dt; const a = b.p.geometry.attributes.position.array; b.vel.forEach((v, i) => { a[i * 3] += v[0] * dt; a[i * 3 + 1] += v[1] * dt; v[0] *= 0.93; v[1] *= 0.93; }); b.p.geometry.attributes.position.needsUpdate = true; b.p.material.opacity = 1 - b.t / 0.7; if (b.t > 0.7) { fxGrp.remove(b.p); b.p.geometry.dispose(); b.p.material.dispose(); bursts.splice(k, 1); } }
